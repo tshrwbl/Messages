@@ -183,6 +183,13 @@
     <string name="faq_4_text">You need to enable \"Send group messages as MMS\" in the app settings. This will ensure that group messages are sent as proper MMS, allowing all participants to see each other\'s replies.</string>
     <string name="play">Play</string>
     <string name="pause">Pause</string>
+    <string name="channel_moveinsync_cab">MoveInSync cab alerts</string>
+    <string name="channel_moveinsync_error">MoveInSync parse errors</string>
+    <string name="moveinsync_pickup">PICKUP</string>
+    <string name="moveinsync_drop">DROP</string>
+    <string name="moveinsync_otp_copied">OTP %s copied</string>
+    <string name="moveinsync_parse_error_title">MoveInSync parse error</string>
+    <string name="moveinsync_parse_error_fallback">3h fallback: %s</string>
     <!--
         Haven't found some strings? There's more at
         https://github.com/FossifyOrg/Commons/tree/master/commons/src/main/res

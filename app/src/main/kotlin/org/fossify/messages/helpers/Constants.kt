@@ -48,6 +48,11 @@ const val IS_ARCHIVE_AVAILABLE = "is_archive_available"
 const val CUSTOM_NOTIFICATIONS = "custom_notifications"
 const val IS_LAUNCHED_FROM_SHORTCUT = "is_launched_from_shortcut"
 const val KEEP_CONVERSATIONS_ARCHIVED = "keep_conversations_archived"
+const val MOVEINSYNC_ACTIVE_TRIP = "moveinsync_active_trip"
+const val MOVEINSYNC_LAST_CHECKED_MSG_MILLIS = "moveinsync_last_checked_msg_millis"
+const val MOVEINSYNC_CAB_CHANNEL_ID = "moveinsync_cab"
+const val MOVEINSYNC_ERROR_CHANNEL_ID = "moveinsync_error"
+const val MOVEINSYNC_ERROR_NOTIFICATION_ID = 739102
 
 private const val PATH = "org.fossify.org.fossify.messages.action."
 const val MARK_AS_READ = PATH + "mark_as_read"

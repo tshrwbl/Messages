@@ -74,6 +74,7 @@ import org.fossify.messages.models.Conversation
 import org.fossify.messages.models.Draft
 import org.fossify.messages.models.Message
 import org.fossify.messages.models.MessageAttachment
+import org.fossify.messages.models.MoveInSyncTrip
 import org.fossify.messages.models.NamePhoto
 import org.fossify.messages.models.RecycleBinMessage
 import org.xmlpull.v1.XmlPullParserException
@@ -1078,6 +1079,15 @@ fun Context.showReceivedMessageNotification(
             bitmap = bitmap,
             sender = senderName
         )
+    }
+}
+
+fun Context.showMoveInSyncNotifications(trip: MoveInSyncTrip) {
+    Handler(Looper.getMainLooper()).post {
+        notificationHelper.showMoveInSyncCabNotification(trip)
+        if (trip.hasParseError) {
+            notificationHelper.showMoveInSyncErrorNotification(trip)
+        }
     }
 }
 

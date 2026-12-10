@@ -2,12 +2,16 @@ package org.fossify.messages.activities
 
 import android.annotation.SuppressLint
 import android.app.role.RoleManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.graphics.drawable.Icon
 import android.graphics.drawable.LayerDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Telephony
 import android.text.TextUtils
 import androidx.appcompat.content.res.AppCompatResources
@@ -26,12 +30,16 @@ import org.fossify.commons.extensions.checkWhatsNew
 import org.fossify.commons.extensions.convertToBitmap
 import org.fossify.commons.extensions.fadeIn
 import org.fossify.commons.extensions.formatDateOrTime
+import org.fossify.commons.extensions.getLongValue
 import org.fossify.commons.extensions.getMyContactsCursor
 import org.fossify.commons.extensions.getProperBackgroundColor
 import org.fossify.commons.extensions.getProperPrimaryColor
 import org.fossify.commons.extensions.getProperTextColor
+import org.fossify.commons.extensions.getStringValue
+import org.fossify.commons.extensions.hasPermission
 import org.fossify.commons.extensions.hideKeyboard
 import org.fossify.commons.extensions.openNotificationSettings
+import org.fossify.commons.extensions.queryCursor
 import org.fossify.commons.extensions.toast
 import org.fossify.commons.extensions.underlineText
 import org.fossify.commons.extensions.updateTextColors
@@ -63,13 +71,20 @@ import org.fossify.messages.extensions.getConversations
 import org.fossify.messages.extensions.getMessages
 import org.fossify.messages.extensions.insertOrUpdateConversation
 import org.fossify.messages.extensions.messagesDB
+import org.fossify.messages.helpers.MoveInSyncParseOutcome
+import org.fossify.messages.helpers.MoveInSyncParser
 import org.fossify.messages.helpers.SEARCHED_MESSAGE_ID
 import org.fossify.messages.helpers.THREAD_ID
 import org.fossify.messages.helpers.THREAD_TITLE
 import org.fossify.messages.models.Conversation
 import org.fossify.messages.models.Events
 import org.fossify.messages.models.Message
+import org.fossify.messages.models.MoveInSyncTrip
+import org.fossify.messages.models.MoveInSyncTripType
 import org.fossify.messages.models.SearchResult
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import org.greenrobot.eventbus.EventBus
 import org.greenrobot.eventbus.Subscribe
 import org.greenrobot.eventbus.ThreadMode
@@ -83,6 +98,8 @@ class MainActivity : SimpleActivity() {
     private var storedFontSize = 0
     private var lastSearchedText = ""
     private var bus: EventBus? = null
+    private val moveInSyncHandler = Handler(Looper.getMainLooper())
+    private val moveInSyncExpiryRunnable = Runnable { updateMoveInSyncBanner() }
 
     private val binding by viewBinding(ActivityMainBinding::inflate)
 
@@ -132,11 +149,14 @@ class MainActivity : SimpleActivity() {
         binding.conversationsFastscroller.updateColors(properPrimaryColor)
         binding.conversationsProgressBar.setIndicatorColor(properPrimaryColor)
         binding.conversationsProgressBar.trackColor = properPrimaryColor.adjustAlpha(LOWER_ALPHA)
+        updateMoveInSyncBanner()
+        syncRecentMoveInSyncMessages()
         checkShortcut()
     }
 
     override fun onPause() {
         super.onPause()
+        moveInSyncHandler.removeCallbacks(moveInSyncExpiryRunnable)
         storeStateVariables()
     }
 
@@ -277,6 +297,8 @@ class MainActivity : SimpleActivity() {
         checkWhatsNewDialog()
         storeStateVariables()
         getCachedConversations()
+        updateMoveInSyncBanner()
+        syncRecentMoveInSyncMessages()
         binding.noConversationsPlaceholder2.setOnClickListener {
             launchNewConversation()
         }
@@ -677,9 +699,176 @@ class MainActivity : SimpleActivity() {
         initMessenger()
     }
 
+    private fun syncRecentMoveInSyncMessages() {
+        if (!hasPermission(PERMISSION_READ_SMS)) {
+            return
+        }
+
+        ensureBackgroundThread {
+            val nowMillis = System.currentTimeMillis()
+            val lookbackMillis = nowMillis - MOVEINSYNC_STARTUP_LOOKBACK_MILLIS
+            val minDate = maxOf(lookbackMillis, config.moveInSyncLastCheckedMsgMillis + 1L)
+            val projection = arrayOf(
+                Telephony.Sms._ID,
+                Telephony.Sms.ADDRESS,
+                Telephony.Sms.BODY,
+                Telephony.Sms.DATE,
+                Telephony.Sms.THREAD_ID
+            )
+            val selection = "${Telephony.Sms.DATE} >= ?"
+            val selectionArgs = arrayOf(minDate.toString())
+            val sortOrder = "${Telephony.Sms.DATE} ASC"
+
+            var maxSeenDate = config.moveInSyncLastCheckedMsgMillis
+            var updated = false
+
+            runCatching {
+                queryCursor(
+                    uri = Telephony.Sms.Inbox.CONTENT_URI,
+                    projection = projection,
+                    selection = selection,
+                    selectionArgs = selectionArgs,
+                    sortOrder = sortOrder
+                ) { cursor ->
+                    val id = cursor.getLongValue(Telephony.Sms._ID)
+                    val address = cursor.getStringValue(Telephony.Sms.ADDRESS)
+                    val body = cursor.getStringValue(Telephony.Sms.BODY)
+                    val date = cursor.getLongValue(Telephony.Sms.DATE)
+                    val threadId = cursor.getLongValue(Telephony.Sms.THREAD_ID)
+
+                    if (date > maxSeenDate) {
+                        maxSeenDate = date
+                    }
+
+                    val outcome = MoveInSyncParser.parse(
+                        address = address,
+                        body = body,
+                        arrivalMillis = date,
+                        threadId = threadId,
+                        messageId = id,
+                        existingActiveTrip = config.getActiveMoveInSyncTrip(date)
+                    )
+                    if (outcome is MoveInSyncParseOutcome.Parsed && outcome.trip.isActive(nowMillis)) {
+                        config.saveActiveMoveInSyncTrip(outcome.trip)
+                        updated = true
+                    }
+                }
+            }
+
+            if (maxSeenDate > config.moveInSyncLastCheckedMsgMillis) {
+                config.moveInSyncLastCheckedMsgMillis = maxSeenDate
+            }
+
+            if (updated) {
+                runOnUiThread {
+                    updateMoveInSyncBanner()
+                }
+            }
+        }
+    }
+
+    private fun updateMoveInSyncBanner() {
+        moveInSyncHandler.removeCallbacks(moveInSyncExpiryRunnable)
+        val nowMillis = System.currentTimeMillis()
+        val trip = config.getActiveMoveInSyncTrip(nowMillis)
+        if (trip == null) {
+            binding.moveinsyncBanner.beGone()
+            return
+        }
+
+        val primaryColor = getProperPrimaryColor()
+        val textColor = getProperTextColor()
+        binding.moveinsyncBanner.setCardBackgroundColor(primaryColor.adjustAlpha(BANNER_BG_ALPHA))
+        binding.moveinsyncBanner.strokeColor = primaryColor.adjustAlpha(BANNER_STROKE_ALPHA)
+        binding.moveinsyncBanner.beVisible()
+
+        val typeLabel = getString(
+            if (trip.type == MoveInSyncTripType.DROP) R.string.moveinsync_drop else R.string.moveinsync_pickup
+        )
+        val headerText = if (!trip.timeText.isNullOrBlank()) {
+            val timeLabel = if (trip.type == MoveInSyncTripType.DROP) {
+                trip.timeText
+            } else {
+                "ETP ${trip.timeText}"
+            }
+            "$typeLabel • $timeLabel"
+        } else {
+            typeLabel
+        }
+        binding.moveinsyncTypeBadge.text = headerText
+        binding.moveinsyncTypeBadge.setTextColor(primaryColor)
+
+        val untilFormatted = SimpleDateFormat("HH:mm", Locale.getDefault())
+            .format(Date(trip.expiresAtMillis))
+        binding.moveinsyncExpiryText.text = "Until $untilFormatted"
+        binding.moveinsyncExpiryText.setTextColor(textColor)
+
+        binding.moveinsyncCarNumber.text = trip.carNumber ?: "Cab ?"
+        binding.moveinsyncCarNumber.setTextColor(textColor)
+
+        if (!trip.otp.isNullOrBlank()) {
+            binding.moveinsyncOtp.text = "OTP ${trip.otp}"
+            binding.moveinsyncOtp.setTextColor(primaryColor)
+            binding.moveinsyncOtp.setOnClickListener {
+                copyOtpToClipboard(trip.otp)
+            }
+        } else {
+            binding.moveinsyncOtp.text = "OTP ?"
+            binding.moveinsyncOtp.setTextColor(textColor)
+            binding.moveinsyncOtp.setOnClickListener(null)
+        }
+
+        if (trip.type == MoveInSyncTripType.DROP && !trip.routeNumber.isNullOrBlank()) {
+            binding.moveinsyncRouteNo.text = "Route ${trip.routeNumber}"
+            binding.moveinsyncRouteNo.setTextColor(textColor)
+            binding.moveinsyncRouteNo.beVisible()
+        } else {
+            binding.moveinsyncRouteNo.beGone()
+        }
+
+        if (trip.hasParseError) {
+            binding.moveinsyncErrorText.text = getString(
+                R.string.moveinsync_parse_error_fallback,
+                trip.parseErrors.joinToString(", ")
+            )
+            binding.moveinsyncErrorText.setTextColor(textColor)
+            binding.moveinsyncErrorText.beVisible()
+        } else {
+            binding.moveinsyncErrorText.beGone()
+        }
+
+        binding.moveinsyncBanner.setOnClickListener {
+            openMoveInSyncThread(trip)
+        }
+
+        val delayMillis = (trip.expiresAtMillis - nowMillis).coerceAtLeast(1L)
+        moveInSyncHandler.postDelayed(moveInSyncExpiryRunnable, delayMillis)
+    }
+
+    private fun copyOtpToClipboard(otp: String) {
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        clipboard?.setPrimaryClip(ClipData.newPlainText("MoveInSync OTP", otp))
+        toast(getString(R.string.moveinsync_otp_copied, otp))
+    }
+
+    private fun openMoveInSyncThread(trip: MoveInSyncTrip) {
+        if (trip.threadId <= 0L) return
+        Intent(this, ThreadActivity::class.java).apply {
+            putExtra(THREAD_ID, trip.threadId)
+            putExtra(THREAD_TITLE, "MoveInSync")
+            startActivity(this)
+        }
+    }
+
     private fun checkWhatsNewDialog() {
         arrayListOf<Release>().apply {
             checkWhatsNew(this, BuildConfig.VERSION_CODE)
         }
+    }
+
+    companion object {
+        private const val MOVEINSYNC_STARTUP_LOOKBACK_MILLIS = 12L * 60L * 60L * 1000L
+        private const val BANNER_BG_ALPHA = 0.14f
+        private const val BANNER_STROKE_ALPHA = 0.45f
     }
 }

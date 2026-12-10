@@ -12,6 +12,7 @@ import org.fossify.commons.helpers.SimpleContactsHelper
 import org.fossify.commons.helpers.ensureBackgroundThread
 import org.fossify.commons.models.PhoneNumber
 import org.fossify.commons.models.SimpleContact
+import org.fossify.messages.extensions.config
 import org.fossify.messages.extensions.getConversations
 import org.fossify.messages.extensions.getNameFromAddress
 import org.fossify.messages.extensions.getNotificationBitmap
@@ -20,8 +21,11 @@ import org.fossify.messages.extensions.insertNewSMS
 import org.fossify.messages.extensions.insertOrUpdateConversation
 import org.fossify.messages.extensions.messagesDB
 import org.fossify.messages.extensions.shouldUnarchive
+import org.fossify.messages.extensions.showMoveInSyncNotifications
 import org.fossify.messages.extensions.showReceivedMessageNotification
 import org.fossify.messages.extensions.updateConversationArchivedStatus
+import org.fossify.messages.helpers.MoveInSyncParseOutcome
+import org.fossify.messages.helpers.MoveInSyncParser
 import org.fossify.messages.helpers.ReceiverUtils.isMessageFilteredOut
 import org.fossify.messages.helpers.refreshConversations
 import org.fossify.messages.helpers.refreshMessages
@@ -141,16 +145,34 @@ class SmsReceiver : BroadcastReceiver() {
             context.updateConversationArchivedStatus(threadId, false)
         }
 
+        val moveInSyncOutcome = MoveInSyncParser.parse(
+            address = address,
+            body = body,
+            arrivalMillis = date,
+            threadId = threadId,
+            messageId = newMessageId,
+            existingActiveTrip = context.config.getActiveMoveInSyncTrip(date)
+        )
+        if (moveInSyncOutcome is MoveInSyncParseOutcome.Parsed) {
+            context.config.saveActiveMoveInSyncTrip(moveInSyncOutcome.trip)
+            context.config.moveInSyncLastCheckedMsgMillis = date
+        }
+
         refreshMessages()
         refreshConversations()
-        context.showReceivedMessageNotification(
-            messageId = newMessageId,
-            isMms = false,
-            address = address,
-            senderName = senderName,
-            body = body,
-            threadId = threadId,
-            bitmap = bitmap
-        )
+
+        if (moveInSyncOutcome is MoveInSyncParseOutcome.Parsed) {
+            context.showMoveInSyncNotifications(moveInSyncOutcome.trip)
+        } else {
+            context.showReceivedMessageNotification(
+                messageId = newMessageId,
+                isMms = false,
+                address = address,
+                senderName = senderName,
+                body = body,
+                threadId = threadId,
+                bitmap = bitmap
+            )
+        }
     }
 }

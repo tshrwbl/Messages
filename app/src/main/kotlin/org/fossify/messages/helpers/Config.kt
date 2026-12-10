@@ -1,9 +1,11 @@
 package org.fossify.messages.helpers
 
 import android.content.Context
+import com.google.gson.Gson
 import org.fossify.commons.helpers.BaseConfig
 import org.fossify.messages.extensions.getDefaultKeyboardHeight
 import org.fossify.messages.models.Conversation
+import org.fossify.messages.models.MoveInSyncTrip
 
 class Config(context: Context) : BaseConfig(context) {
     companion object {
@@ -151,4 +153,27 @@ class Config(context: Context) : BaseConfig(context) {
         get() = prefs.getBoolean(KEEP_CONVERSATIONS_ARCHIVED, false)
         set(keepConversationsArchived) = prefs.edit()
             .putBoolean(KEEP_CONVERSATIONS_ARCHIVED, keepConversationsArchived).apply()
+
+    var moveInSyncLastCheckedMsgMillis: Long
+        get() = prefs.getLong(MOVEINSYNC_LAST_CHECKED_MSG_MILLIS, 0L)
+        set(value) = prefs.edit().putLong(MOVEINSYNC_LAST_CHECKED_MSG_MILLIS, value).apply()
+
+    fun getActiveMoveInSyncTrip(nowMillis: Long = System.currentTimeMillis()): MoveInSyncTrip? {
+        val raw = prefs.getString(MOVEINSYNC_ACTIVE_TRIP, null) ?: return null
+        val trip = runCatching { Gson().fromJson(raw, MoveInSyncTrip::class.java) }.getOrNull()
+        return if (trip != null && trip.isActive(nowMillis)) {
+            trip
+        } else {
+            clearActiveMoveInSyncTrip()
+            null
+        }
+    }
+
+    fun saveActiveMoveInSyncTrip(trip: MoveInSyncTrip) {
+        prefs.edit().putString(MOVEINSYNC_ACTIVE_TRIP, Gson().toJson(trip)).apply()
+    }
+
+    fun clearActiveMoveInSyncTrip() {
+        prefs.edit().remove(MOVEINSYNC_ACTIVE_TRIP).apply()
+    }
 }
